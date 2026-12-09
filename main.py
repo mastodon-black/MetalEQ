@@ -15,7 +15,8 @@ FONTS_DIR = Path(__file__).parent / "equalizer" / "fonts"
 
 # One MetalEQ per user: a second launch asks the running one to show its
 # window and exits. (Two copies would fight over the same virtual sink.)
-INSTANCE_SERVER = f"metal-eq-{os.getuid()}"
+# Per user (os.getuid doesn't exist on Windows).
+INSTANCE_SERVER = f"metal-eq-{os.getuid() if hasattr(os, 'getuid') else os.environ.get('USERNAME', 'user')}"
 
 
 def _show_running_instance():
