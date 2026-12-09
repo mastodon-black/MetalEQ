@@ -2,7 +2,20 @@
 import json
 from pathlib import Path
 
-from .audio_engine import BAND_Q_DEFAULT
+from .audio_engine import (
+    BAND_Q_DEFAULT,
+    GAIN_MAX_DB,
+    GAIN_MIN_DB,
+    LOW_CUT_MAX_HZ,
+    LOW_CUT_MIN_HZ,
+    COMPRESSOR_MAX,
+    LIMITER_MAX_DB,
+    MAXIMIZER_MAX_DB,
+    PUNCH_MAX,
+    VIBRANCE_MAX,
+    WIDTH_MAX,
+    WIDTH_MIN,
+)
 
 CONFIG_DIR = Path.home() / ".config" / "linux-equalizer"
 PRESETS_FILE = CONFIG_DIR / "presets.json"
@@ -12,24 +25,120 @@ FLAT = [0.0] * 10
 DEFAULT_PRESET_FALLBACK = "Metal"
 
 # Hand-tuned presets that ship with the app (shown alongside Flat and any
-# user presets, but not user-deletable). Bass Boost and Vocal Normalization
-# are separate toggle switches in the GUI, not entries here.
-# Band order: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz
-BUILTIN_EXTRA_PRESETS = {
-    # Scooped-mids "V" curve: boosted lows/highs, gentle mid dip.
-    "Metal": [5.0, 4.0, 1.5, -1.0, -2.5, -2.5, -1.0, 1.5, 4.0, 5.0],
-    # Movies/TV: a little low-end punch, clear dialogue presence, airy top.
-    "Media": [2.5, 2.0, 1.0, 0.5, 0.0, 1.5, 2.5, 3.0, 2.5, 1.5],
-    # Gaming: tight sub-bass for impact, strong upper-mid/high boost so
-    # footsteps and directional cues cut through, slight low-mid scoop
-    # to keep things from getting muddy.
-    "Gaming": [2.0, 1.0, 0.0, -1.0, -1.5, 1.0, 3.5, 4.5, 4.0, 2.5],
+# user presets, but not user-deletable; saving under the same name stores an
+# override). Band order: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz.
+#
+# The presets after Metal are gain-staged: "preamp" is minus the largest
+# boost of the curve as actually measured through the engine (neighbouring
+# bands add up), so a track mastered up to full scale doesn't clip. "fx" uses
+# the output stage (keys as in FX_DEFAULTS below); "vocal_norm" and
+# "bass_boost" are the Vocal Normalize and Bass Boost %.
+BUILTIN_PRESETS = {
+    # Modern metal, tuned by ear: deep sub and air boosted, the boxy
+    # 250-500 Hz range scooped, levelled vocals, compressed and maximized for
+    # a loud, dense wall of sound (the limiter keeps it from clipping).
+    "Metal": {
+        "bands": [7.8, 2.8, -1.8, -5.2, -7.3, -2.7, -0.1, 2.8, 4.0, 9.0],
+        "preamp": 1.9,
+        "bass_boost": 26,
+        "vocal_norm": 76,
+        "fx": {
+            "low_cut": 40, "width": 122, "gain": 0.1, "compressor": 46,
+            "maximizer": 4.1, "limiter": 0.0, "punch": 34, "vibrance": 24,
+        },
+    },
+    # Doom / sludge / stoner: big, warm low end, smooth (not fizzy) top.
+    "Doom & Sludge": {
+        "bands": [4.0, 4.5, 3.0, 1.0, -0.5, -1.0, -0.5, 0.0, 0.5, 1.0],
+        "preamp": -4.5,
+        "fx": {"low_cut": 20, "width": 110},
+    },
+    # Black metal: lo-fi, thin and harsh recordings get body (125-250 Hz),
+    # the 4 kHz fizz tamed, and a wider, more atmospheric image.
+    "Black Metal": {
+        "bands": [1.5, 3.0, 3.0, 2.0, 0.5, 0.0, -0.5, -2.0, 0.0, 1.5],
+        "preamp": -4.0,
+        "fx": {"width": 120},
+    },
+    # Rock: a gentle version of the metal curve, mids left alone.
+    "Rock": {
+        "bands": [2.5, 2.5, 1.0, -0.5, -1.0, 0.0, 1.0, 2.0, 2.5, 2.0],
+        "preamp": -3.5,
+        "fx": {"punch": 20},
+    },
 }
+
+# Name -> bands, for the preset list.
+BUILTIN_EXTRA_PRESETS = {name: p["bands"] for name, p in BUILTIN_PRESETS.items()}
+
+
+def builtin_levels(name):
+    """(bass_boost, vocal_norm, preamp dB) of a built-in preset."""
+    preset = BUILTIN_PRESETS.get(name, {})
+    return (
+        int(preset.get("bass_boost", 0)),
+        int(preset.get("vocal_norm", 0)),
+        float(preset.get("preamp", 0.0)),
+    )
+
+
+# Output-stage settings stored with every preset: low cut (Hz, 0 = off),
+# stereo width (%, 100 = unchanged), output gain (dB), compressor (%, 0 = off)
+# maximizer (dB, 0 = off), limiter (dB below full scale, 0 = off), punch and
+# vibrance (%, 0 = off). The defaults leave the sound untouched.
+FX_DEFAULTS = {
+    "low_cut": 0, "width": 100, "gain": 0.0,
+    "compressor": 0, "maximizer": 0.0, "limiter": 0.0,
+    "punch": 0, "vibrance": 0,
+}
+
+def clean_fx(value):
+    """FX_DEFAULTS with any valid values from the dict `value` (missing or
+    malformed fields fall back to their defaults)."""
+    fx = dict(FX_DEFAULTS)
+    if not isinstance(value, dict):
+        return fx
+    try:
+        low_cut = int(value.get("low_cut", 0))
+        fx["low_cut"] = min(LOW_CUT_MAX_HZ, low_cut) if low_cut >= LOW_CUT_MIN_HZ else 0
+    except (TypeError, ValueError):
+        pass
+    try:
+        fx["width"] = max(WIDTH_MIN, min(WIDTH_MAX, int(value.get("width", 100))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        fx["gain"] = max(GAIN_MIN_DB, min(GAIN_MAX_DB, float(value.get("gain", 0.0))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        fx["compressor"] = max(0, min(COMPRESSOR_MAX, int(value.get("compressor", 0))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        fx["maximizer"] = max(0.0, min(MAXIMIZER_MAX_DB, float(value.get("maximizer", 0.0))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        fx["limiter"] = max(0.0, min(LIMITER_MAX_DB, float(value.get("limiter", 0.0))))
+    except (TypeError, ValueError):
+        pass
+    for key, top in (("punch", PUNCH_MAX), ("vibrance", VIBRANCE_MAX)):
+        try:
+            fx[key] = max(0, min(top, int(value.get(key, 0))))
+        except (TypeError, ValueError):
+            pass
+    return fx
+
+
+def builtin_fx(name):
+    return clean_fx(BUILTIN_PRESETS.get(name, {}).get("fx", {}))
 
 
 def load_custom_presets():
     """Return {name: {"bands": [...10 floats...], "q": [...10 floats...],
-    "bass_boost": 0-100, "vocal_norm": 0-100, "preamp": dB float}}. Presets
+    "bass_boost": 0-100, "vocal_norm": 0-100, "preamp": dB float,
+    "fx": {"low_cut": Hz, "width": %, "gain": dB}}. Presets
     saved before a field existed are read back with it defaulting to its
     neutral value (0, or BAND_Q_DEFAULT for Q)."""
     if not PRESETS_FILE.exists():
@@ -48,6 +157,7 @@ def load_custom_presets():
                 "bass_boost": 0,
                 "vocal_norm": 0,
                 "preamp": 0.0,
+                "fx": clean_fx(None),
             }
         elif isinstance(value, dict) and isinstance(value.get("bands"), list) and len(value["bands"]) == 10:
             q = value.get("q")
@@ -59,6 +169,7 @@ def load_custom_presets():
                 "bass_boost": max(0, min(100, int(value.get("bass_boost", 0)))),
                 "vocal_norm": max(0, min(100, int(value.get("vocal_norm", 0)))),
                 "preamp": float(value.get("preamp", 0.0)),
+                "fx": clean_fx(value.get("fx")),
             }
     return result
 
@@ -69,7 +180,7 @@ def save_custom_presets(presets):
         json.dump(presets, fh, indent=2)
 
 
-def add_preset(name, bands, bass_boost=0, vocal_norm=0, preamp=0.0, q=None):
+def add_preset(name, bands, bass_boost=0, vocal_norm=0, preamp=0.0, q=None, fx=None):
     presets = load_custom_presets()
     presets[name] = {
         "bands": list(bands),
@@ -77,6 +188,7 @@ def add_preset(name, bands, bass_boost=0, vocal_norm=0, preamp=0.0, q=None):
         "bass_boost": max(0, min(100, int(bass_boost))),
         "vocal_norm": max(0, min(100, int(vocal_norm))),
         "preamp": float(preamp),
+        "fx": clean_fx(fx),
     }
     save_custom_presets(presets)
     return presets

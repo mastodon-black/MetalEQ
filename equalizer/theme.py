@@ -109,7 +109,7 @@ QPushButton#enableButton {{
     color: #1a0b0b;
     border: none;
     font-weight: 600;
-    padding: 8px 10px;
+    padding: 4px;
 }}
 
 QPushButton#enableButton:hover {{
